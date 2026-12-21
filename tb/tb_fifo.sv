@@ -1,5 +1,5 @@
-module tb_fifo;
-    localparam WIDTH = 8, DEPTH = 16;
+module tb_fifo #(WIDTH = 8, DEPTH = 16);
+    // localparam WIDTH = 8, DEPTH = 16;   // TODO 5 (a) changes this line
     logic clk = 0, rst, wr_en, rd_en;
     logic [WIDTH-1:0] din, dout;
     logic full, empty;
@@ -16,8 +16,9 @@ module tb_fifo;
     int errors = 0, checks = 0;
     int full_hits = 0, empty_hits = 0;
     int both_ops = 0;   // simple coverage counters
-    bit write_accept = 0; // 1 = a write was accepted this cycle
+    bit write_accept = 0; // 1 = a write was accepted this cycle 
     bit read_accept = 0; // 1 = a read was accepted this cycle
+    int holes = 0; 
 
     task automatic check_dout ();
         if (check_due) begin
@@ -30,18 +31,9 @@ module tb_fifo;
         check_due = 0;
     endtask
 
-    initial begin
-        // TODO 1: reset for a few cycles, then release
-        rst = 1;
-        wr_en = 0;
-        rd_en = 0;
-        din = 0;
-        repeat (3) @(posedge clk);
-        repeat (1) @(negedge clk);
-        rst = 0;
-
-        // TODO 2: loop for N cycles. Each cycle:
-        repeat (1000) begin
+    task automatic run_phase (int write_p, int read_p, int cycles);
+        // TODO 2: loop for `cycles` cycles (set by each call). Each cycle:
+        repeat (cycles) begin
             @(negedge clk);
             //   - count full and empty hits
             if (model_full) full_hits++;
@@ -49,8 +41,8 @@ module tb_fifo;
             //   - count cycles where both operations accepted
             if (write_accept && read_accept) both_ops++;
             //   - pick wr_en and rd_en randomly
-            wr_en = $urandom_range(0, 99) < 50;
-            rd_en = $urandom_range(0, 99) < 50;
+            wr_en = $urandom_range(0, 99) < write_p;
+            rd_en = $urandom_range(0, 99) < read_p;
             //   - pick din randomly
             din = $urandom;
             //   - wait for the clock edge
@@ -70,13 +62,49 @@ module tb_fifo;
                 check_due = 1;   // check on the next cycle
             end
         end
+        endtask
 
+    
+    initial begin
+        $display("=================================================="); 
+        $display("Testing FIFO with WIDTH=%0d, DEPTH=%0d", WIDTH, DEPTH);
+        $display("==================================================");
+        // TODO 1: reset for a few cycles, then release
+        rst = 1;
+        wr_en = 0;
+        rd_en = 0;
+        din = 0;
+        repeat (3) @(posedge clk);
+        repeat (1) @(negedge clk);
+        rst = 0;
+
+        // Phase lengths: fill/drain phases scale with DEPTH (filling at
+        // 80/20 takes ~1.7*DEPTH cycles, then it should stay full a while);
+        // +100 keeps small FIFOs from getting very short phases.
+        run_phase (50, 50, 4*DEPTH + 100);    // balanced traffic
+        run_phase (80, 20, 4*DEPTH + 100);    // fill up, then sit at full
+        run_phase (20, 80, 4*DEPTH + 100);    // drain, then sit at empty
+        run_phase (100, 100, 200);            // r+w every cycle: fill level doesn't change, so a fixed length is enough
+        
         // TODO 3: print a summary and $finish
         @(posedge clk);
         check_dout ();
+        if (full_hits == 0) begin
+            $display("COVERAGE HOLE: never hit full");
+            holes++;
+        end
+        if (empty_hits == 0) begin
+            $display("COVERAGE HOLE: never hit empty");
+            holes++;
+        end
+        if (DEPTH > 1 && both_ops == 0) begin
+            $display("COVERAGE HOLE: never accepted both read and write in same cycle");
+            holes++;
+        end
+
         $display("==================================================");
-        if (errors == 0 && checks > 0) $display("PASS: %0d reads checked, 0 errors", checks);
-        else $display("FAIL: %0d reads checked, %0d errors", checks, errors);
+        if (errors == 0 && checks > 0 && holes == 0) $display("PASS: %0d reads checked, 0 errors", checks);
+        else $display("FAIL: %0d reads checked, %0d errors, %0d holes", checks, errors, holes);
 
         $display("Coverage: %0d full hits, %0d empty hits, %0d both_ops", full_hits, empty_hits, both_ops);
         $display("==================================================");
@@ -156,5 +184,32 @@ module tb_fifo;
         $error("reset failed to clear full/empty");
         errors++;
     end
+
+    // TODO 5: run the same test at several depths
+    //   The test above only ever checks DEPTH = 16. The FIFO supports any
+    //   DEPTH >= 1, so check the depths that exercise different logic:
+    //     DEPTH = 1         always either empty or full (AW is forced to 1)
+    //     DEPTH = 3, 5, 12  non-power-of-two: next_ptr wraps at DEPTH-1
+    //     DEPTH = 16        power of two: the original case still works
+    //   (a) Make WIDTH and DEPTH overridable: turn the localparam on line 2
+    //       into module parameters with default values.
+    //       Hint: module tb_fifo #( ... );
+    //   (b) Print WIDTH and DEPTH at the start of the run, so each log
+    //       says which configuration it tested.
+    //   (c) Make sure every depth really reaches full AND empty. With 50/50
+    //       random wr_en/rd_en, a deep FIFO rarely fills up.
+    //       Hint: change the write/read odds for part of the run.
+    //   (d) Make coverage part of PASS/FAIL: if full_hits or empty_hits is
+    //       0, the wrap was never tested, so the run shouldn't pass.
+    //       Careful: at DEPTH = 1 a successful read and write in the same
+    //       cycle is impossible, so both_ops is always 0 there.
+    //   (e) Run once per depth, overriding the parameter at elaboration:
+    //         xelab tb_fifo -s tb_d3 -generic_top '"DEPTH=3"'
+    //         xsim tb_d3 -R
+    //       Keep the inner quotes. A PowerShell foreach loop over the
+    //       depths saves retyping.
+    //   (f) Prove it can fail: in fifo.v, temporarily compare the wrap check
+    //       against DEPTH instead of DEPTH-1. DEPTH = 3 should now FAIL.
+    //       DEPTH = 16 will probably still pass. Work out why.
 
 endmodule
