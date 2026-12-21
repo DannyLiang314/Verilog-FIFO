@@ -72,7 +72,8 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
 
     cg_fifo cg_fifo_inst = new();
 
-    task automatic run_phase (int write_p, int read_p, int cycles);
+    task automatic run_phase (int write_p, int read_p, int cycles, bit drain = 0);
+        int ok = 0;
         stim.write_p = write_p;
         stim.read_p = read_p;
         // TODO 2: loop for `cycles` cycles (set by each call). Each cycle:
@@ -84,7 +85,9 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
             //   - count cycles where both operations accepted
             if (write_accept && read_accept) both_ops++;
             //   - pick wr_en and rd_en randomly
-            if (!stim.randomize()) begin
+            if (drain) ok = stim.randomize() with { wr_en == 0; };   // drain phase: no writes
+            else ok = stim.randomize();
+            if (!ok) begin
                 $error("randomize failed: write_p=%0d, read_p=%0d", write_p, read_p);
                 errors++;
             end
@@ -138,6 +141,7 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         run_phase (80, 20, 4*DEPTH + 100);    // fill up, then sit at full
         run_phase (20, 80, 4*DEPTH + 100);    // drain, then sit at empty
         run_phase (100, 100, 200);            // r+w every cycle: fill level doesn't change, so a fixed length is enough
+        run_phase (0, 100, DEPTH, 1); // Drain call, checks 
         // TODO 3: print a summary and $finish
         @(posedge clk);
         check_dout ();
@@ -152,6 +156,11 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         // end
         if (DEPTH > 1 && both_ops == 0) begin
             $display("COVERAGE HOLE: never accepted both read and write in same cycle");
+            holes++;
+        end
+
+        if (model.size() != 0) begin
+            $display("unchecked data left in model");
             holes++;
         end
 
@@ -170,6 +179,7 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         $display("==================================================");
         if (errors == 0 && checks > 0 && holes == 0) $display("PASS: %0d reads checked, 0 errors", checks);
         else $display("FAIL: %0d reads checked, %0d errors, %0d holes", checks, errors, holes);
+        $display("model.size() = %0d", model.size());
 
         //$display("Coverage: %0d full hits, %0d empty hits, %0d both_ops", full_hits, empty_hits, both_ops);
         $display("==================================================");
