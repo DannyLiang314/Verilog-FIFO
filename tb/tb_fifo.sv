@@ -14,11 +14,12 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
     bit model_full = 0;    // model is full if model.size() == DEPTH
     bit check_due = 0;    // 1 = a read was accepted last cycle, so check dout now
     int errors = 0, checks = 0;
-    int full_hits = 0, empty_hits = 0;
+    //int full_hits = 0, empty_hits = 0;
     int both_ops = 0;   // simple coverage counters
     bit write_accept = 0; // 1 = a write was accepted this cycle 
     bit read_accept = 0; // 1 = a read was accepted this cycle
     int holes = 0; 
+    int model_size = 0; // for coverage
 
     task automatic check_dout ();
         if (check_due) begin
@@ -31,13 +32,30 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         check_due = 0;
     endtask
 
+    covergroup cg_fifo;
+        cp_level: coverpoint model_size {
+            bins empty = {0};
+            bins full = {DEPTH};
+            bins somewhere_in_between = {[0:DEPTH]} with (item != 0 && item != DEPTH);
+        }
+        cp_full_empty: coverpoint model_size {
+            bins full = {DEPTH};
+            bins empty = {0};
+        }
+        cp_wr_en: coverpoint wr_en;
+        cp_rd_en: coverpoint rd_en;
+        cp_cross: cross cp_full_empty, cp_wr_en, cp_rd_en;
+    endgroup
+
+    cg_fifo cg_fifo_inst = new();
+
     task automatic run_phase (int write_p, int read_p, int cycles);
         // TODO 2: loop for `cycles` cycles (set by each call). Each cycle:
         repeat (cycles) begin
             @(negedge clk);
             //   - count full and empty hits
-            if (model_full) full_hits++;
-            if (model_empty) empty_hits++;
+            // if (model_full) full_hits++;
+            // if (model_empty) empty_hits++;
             //   - count cycles where both operations accepted
             if (write_accept && read_accept) both_ops++;
             //   - pick wr_en and rd_en randomly
@@ -53,6 +71,9 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
             model_empty = (model.size() == 0);
             write_accept = wr_en && !model_full;
             read_accept = rd_en && !model_empty;
+
+            model_size = model.size();
+            cg_fifo_inst.sample();   // sample the covergroup every cycle, after model_full/model_empty are calculated
 
             //   - update the model: push_back on a successful write,
             //     pop_front on a successful read
@@ -89,16 +110,28 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         // TODO 3: print a summary and $finish
         @(posedge clk);
         check_dout ();
-        if (full_hits == 0) begin
-            $display("COVERAGE HOLE: never hit full");
-            holes++;
-        end
-        if (empty_hits == 0) begin
-            $display("COVERAGE HOLE: never hit empty");
-            holes++;
-        end
+        //   $display("PASS: %0d reads checked, 0 errors", checks); or FAIL
+        // if (full_hits == 0) begin
+        //     $display("COVERAGE HOLE: never hit full");
+        //     holes++;
+        // end
+        // if (empty_hits == 0) begin
+        //     $display("COVERAGE HOLE: never hit empty");
+        //     holes++;
+        // end
         if (DEPTH > 1 && both_ops == 0) begin
             $display("COVERAGE HOLE: never accepted both read and write in same cycle");
+            holes++;
+        end
+
+        $display("Coverage: %0.1f%%", cg_fifo_inst.get_coverage());
+        if (cg_fifo_inst.get_coverage() < 100.0) begin
+            $display("COVERAGE HOLE: coverage below 100%%");
+            $display("Coverpoint cp_level: %0.1f%%", cg_fifo_inst.cp_level.get_coverage());
+            $display("Coverpoint cp_full_empty: %0.1f%%", cg_fifo_inst.cp_full_empty.get_coverage());
+            $display("Coverpoint cp_wr_en: %0.1f%%", cg_fifo_inst.cp_wr_en.get_coverage());
+            $display("Coverpoint cp_rd_en: %0.1f%%", cg_fifo_inst.cp_rd_en.get_coverage());
+            $display("Coverpoint cp_cross: %0.1f%%", cg_fifo_inst.cp_cross.get_coverage());
             holes++;
         end
 
@@ -106,7 +139,7 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         if (errors == 0 && checks > 0 && holes == 0) $display("PASS: %0d reads checked, 0 errors", checks);
         else $display("FAIL: %0d reads checked, %0d errors, %0d holes", checks, errors, holes);
 
-        $display("Coverage: %0d full hits, %0d empty hits, %0d both_ops", full_hits, empty_hits, both_ops);
+        //$display("Coverage: %0d full hits, %0d empty hits, %0d both_ops", full_hits, empty_hits, both_ops);
         $display("==================================================");
         $finish;
     end
@@ -211,5 +244,67 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
     //   (f) Prove it can fail: in fifo.v, temporarily compare the wrap check
     //       against DEPTH instead of DEPTH-1. DEPTH = 3 should now FAIL.
     //       DEPTH = 16 will probably still pass. Work out why.
+
+
+    // TODO 6: Covergroups
+    //   Replace the hand-written counters (full_hits, empty_hits, both_ops)
+    //   with a covergroup, and cover the corner cases they miss.
+    //   (a) Declare a covergroup at module level (like a task, not inside
+    //       initial). Look up: covergroup ... endgroup, coverpoint, bins.
+    //   (b) Choose WHEN it samples. You can give it a clock event, but think
+    //       back to the TODO 4 race. Hint: give it no event and call its
+    //       .sample() yourself, inside run_phase, at the same point where the
+    //       model makes its accept decisions (after model_full/model_empty
+    //       are calculated, before the push/pop).
+    //   (c) A covergroup must be created before use, like a class object.
+    //       Look up how to call new() for it, and where that has to happen.
+    //   (d) Coverpoints to write:
+    //         - fill level BEFORE this edge, with bins for empty, "somewhere
+    //           in between" and full. Hint: a covergroup can't easily call
+    //           model.size(), so copy it into an int variable first and
+    //           cover that variable.
+    //         - wr_en (attempted or not) and rd_en (attempted or not).
+    //   (e) A cross of fill level x wr_en x rd_en. Look up: cross. It gives
+    //       you the corners in one line: write attempted while full, read
+    //       attempted while empty, both while full, both while empty.
+    //   (f) DEPTH = 1 again: there is no "in between" fill level, so that
+    //       bin can never be hit. Look up ignore_bins, or think about how
+    //       the bin's range behaves when DEPTH is 1.
+    //   (g) Read the result with get_coverage() (it returns a real, so print
+    //       it with %0.1f), print it in the summary, and make anything below
+    //       100% a coverage hole, replacing the part (d) counter checks.
+    //   (h) Prove it works: temporarily remove the 80/20 phase. Coverage of
+    //       the "full" bins should drop below 100% and the run should FAIL.
+    //   Optional: a coverpoint for "reset while the FIFO holds data". Your
+    //   reset only happens once, at the start, so it will be a hole until
+    //   you add a reset partway through a run.
+
+    // TODO 7: Constrained random stimulus
+    //   Replace the $urandom lines in run_phase with a class whose fields
+    //   are randomized under constraints.
+    //   (a) Declare a class (it can go inside this module, above the tasks).
+    //       Look up: class ... endclass, rand, function new().
+    //   (b) Fields: rand wr_en, rand rd_en, rand data (WIDTH bits). Plus two
+    //       plain (non-rand) int fields for the write and read percentages,
+    //       so each phase can still set its own odds.
+    //   (c) Constraints: look up constraint and dist. A dist gives each value
+    //       a weight, and the weights can be your percentage fields. Also
+    //       look up the difference between := and :/ in a dist.
+    //   (d) Create ONE object (new) at the start, not one per cycle. Each
+    //       cycle, call .randomize() and CHECK its return value: it returns
+    //       0 if the constraints can't be met, and then the fields keep their
+    //       old values without any error. Then copy the fields to wr_en,
+    //       rd_en and din.
+    //   (e) Bias the data towards corner values: all zeros and all ones
+    //       catch stuck or swapped data bits that random values rarely show.
+    //       Hint: one extra rand field that picks "zero / ones / random",
+    //       and constraints that use it (look up the -> operator in
+    //       constraints).
+    //   (f) Look up randomize() with { ... } (inline constraints): a way to
+    //       add a constraint for one call only, without changing the class.
+    //   (g) Check it: the run should still PASS at every depth, with 100%
+    //       coverage from TODO 6. -sv_seed still controls the random values.
+    //   Optional: randomize the phases themselves (random odds and random
+    //   lengths per burst) with std::randomize(...) with { ... }.
 
 endmodule
