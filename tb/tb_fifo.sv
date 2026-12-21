@@ -87,5 +87,74 @@ module tb_fifo;
     //   - full  matches (model.size() == DEPTH)
     //   - empty matches (model.size() == 0)
     //   - full and empty are never both high
+    // Immediate Model Assertion used first:
+    always @(negedge clk) begin
+        if (!rst) begin
+            a_full:assert (full == (model.size() == DEPTH)) else begin
+                 $error("full mismatch: dut %0b, model %0b", full, model.size() == DEPTH);
+                 errors++;
+            end
+            a_empty:assert (empty == (model.size() == 0)) else begin
+                 $error("empty mismatch: dut %0b, model %0b", empty, model.size() == 0);
+                 errors++;
+            end
+        end
+    end
+    // Concurrent Assertion used second:
+    property p_full_empty_never_both;
+        @(posedge clk) disable iff (rst) !(full && empty);
+    endproperty
+    a_full_empty_never_both: assert property (p_full_empty_never_both) else begin
+        $error("full and empty both high");
+        errors++;
+    end
+
+    property p_no_overflow;
+        @(posedge clk) disable iff (rst) (full && wr_en && !rd_en) |=> full;
+    endproperty
+    a_no_overflow: assert property (p_no_overflow) else begin
+        $error("overflow: write attempted when full with no read");
+        errors++;
+    end
+
+    property p_no_underflow;
+        @(posedge clk) disable iff (rst) (empty && rd_en && !wr_en) |=> empty;
+    endproperty
+    a_no_underflow: assert property (p_no_underflow) else begin
+        $error("underflow: read attempted when empty");
+        errors++;
+    end
+
+    property p_write_stored;
+        @(posedge clk) disable iff (rst) (empty && wr_en) |=> (!empty);
+    endproperty
+    a_write_stored: assert property (p_write_stored) else begin
+        $error("write into empty fifo did not store data");
+        errors++;
+    end
+
+    property p_read_freeslot;
+        @(posedge clk) disable iff (rst) (full && rd_en) |=> (!full);
+    endproperty
+    a_read_freeslot: assert property (p_read_freeslot) else begin
+        $error("read attempted but slot not freed");
+        errors++;
+    end
+
+    property p_dout_holds;
+        @(posedge clk) disable iff (rst) !(rd_en && !empty) |=> ($stable(dout));
+    endproperty
+    a_dout_holds: assert property (p_dout_holds) else begin
+        $error("dout changed when no read");
+        errors++;
+    end
+
+    property p_rst_holds;
+        @(posedge clk) (rst) |=> (full == 0 && empty == 1);
+    endproperty
+    a_rst_holds: assert property (p_rst_holds) else begin
+        $error("reset failed to clear full/empty");
+        errors++;
+    end
 
 endmodule
