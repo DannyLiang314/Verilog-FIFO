@@ -1,5 +1,6 @@
 module tb_fifo #(WIDTH = 8, DEPTH = 16);
     // localparam WIDTH = 8, DEPTH = 16;   // TODO 5 (a) changes this line
+    localparam logic [WIDTH-1:0] ALL_ONES = '1;
     logic clk = 0, rst, wr_en, rd_en;
     logic [WIDTH-1:0] din, dout;
     logic full, empty;
@@ -20,6 +21,24 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
     bit read_accept = 0; // 1 = a read was accepted this cycle
     int holes = 0; 
     int model_size = 0; // for coverage
+
+    class stimulus;
+        rand bit wr_en, rd_en;
+        rand bit [WIDTH-1:0] data;
+        rand enum {ZERO, ONES, RANDOM} data_type;   // bias data towards corner values
+        constraint data_bias {
+            data_type dist { ZERO := 10, ONES := 10, RANDOM := 80 };
+            if (data_type == ZERO) data == 0;
+            else if (data_type == ONES) data == {WIDTH{1'b1}};
+        }
+        int write_p, read_p;   // percentages for the dist
+        constraint write_read_dist {
+            wr_en dist { 0 := (100 - write_p), 1 := write_p };
+            rd_en dist { 0 := (100 - read_p), 1 := read_p };
+        }
+    endclass
+
+    stimulus stim = new();
 
     task automatic check_dout ();
         if (check_due) begin
@@ -45,11 +64,17 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         cp_wr_en: coverpoint wr_en;
         cp_rd_en: coverpoint rd_en;
         cp_cross: cross cp_full_empty, cp_wr_en, cp_rd_en;
+        cp_din: coverpoint din  iff (write_accept) {
+            bins all_zeros = {0};
+            bins all_ones = {ALL_ONES};
+        }
     endgroup
 
     cg_fifo cg_fifo_inst = new();
 
     task automatic run_phase (int write_p, int read_p, int cycles);
+        stim.write_p = write_p;
+        stim.read_p = read_p;
         // TODO 2: loop for `cycles` cycles (set by each call). Each cycle:
         repeat (cycles) begin
             @(negedge clk);
@@ -59,10 +84,17 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
             //   - count cycles where both operations accepted
             if (write_accept && read_accept) both_ops++;
             //   - pick wr_en and rd_en randomly
-            wr_en = $urandom_range(0, 99) < write_p;
-            rd_en = $urandom_range(0, 99) < read_p;
+            if (!stim.randomize()) begin
+                $error("randomize failed: write_p=%0d, read_p=%0d", write_p, read_p);
+                errors++;
+            end
+            wr_en = stim.wr_en;
+            rd_en = stim.rd_en;
+            din = stim.data;
+            // wr_en = $urandom_range(0, 99) < write_p;
+            // rd_en = $urandom_range(0, 99) < read_p;
             //   - pick din randomly
-            din = $urandom;
+            // din = $urandom;
             //   - wait for the clock edge
             @(posedge clk);
             check_dout ();
@@ -106,7 +138,6 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
         run_phase (80, 20, 4*DEPTH + 100);    // fill up, then sit at full
         run_phase (20, 80, 4*DEPTH + 100);    // drain, then sit at empty
         run_phase (100, 100, 200);            // r+w every cycle: fill level doesn't change, so a fixed length is enough
-        
         // TODO 3: print a summary and $finish
         @(posedge clk);
         check_dout ();
@@ -132,6 +163,7 @@ module tb_fifo #(WIDTH = 8, DEPTH = 16);
             $display("Coverpoint cp_wr_en: %0.1f%%", cg_fifo_inst.cp_wr_en.get_coverage());
             $display("Coverpoint cp_rd_en: %0.1f%%", cg_fifo_inst.cp_rd_en.get_coverage());
             $display("Coverpoint cp_cross: %0.1f%%", cg_fifo_inst.cp_cross.get_coverage());
+            $display("Coverpoint cp_din: %0.1f%%", cg_fifo_inst.cp_din.get_coverage());
             holes++;
         end
 
