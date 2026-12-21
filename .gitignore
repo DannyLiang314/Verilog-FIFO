@@ -1,0 +1,13 @@
+# Simulation output (run.ps1 builds here)
+sim/build/
+
+# Vivado / xsim files if tools are run from another folder
+xsim.dir/
+.Xil/
+*.jou
+*.log
+*.pb
+*.wdb
+
+# Personal notes, not part of the project
+docs/
